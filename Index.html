@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>PRO Crypto Scanner (iPhone)</title>
+<style>
+  :root { --bg:#0b0f14; --card:#0d1117; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --green:#3fb950; --red:#f85149; --yellow:#d29922; --blue:#79c0ff; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; padding:10px; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  .header { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+  h1 { font-size:15px; margin:0; }
+  .meta { font-size:11px; color:var(--muted); margin-top:2px; }
+  button { background:#1f6feb; color:#fff; border:0; padding:7px 12px; border-radius:8px; font-size:12px; font-weight:600; }
+  button:active { opacity:.7; }
+  .warn { background:rgba(210,153,34,.12); border:1px solid rgba(210,153,34,.4); color:#f2cc60; font-size:11px; padding:8px; border-radius:8px; margin-bottom:8px; line-height:1.4; }
+  .wrap { overflow-x:auto; background:var(--card); border:1px solid var(--border); border-radius:10px; }
+  table { width:100%; border-collapse:collapse; font-size:11px; min-width:760px; }
+  th { position:sticky; top:0; background:#161b22; color:#c9d1d9; padding:7px 5px; border-bottom:1px solid var(--border); text-align:center; white-space:nowrap; font-weight:600; }
+  td { padding:7px 5px; text-align:center; border-bottom:1px solid #21262d; white-space:nowrap; }
+  .left { text-align:left; font-weight:700; }
+  .right { text-align:right; }
+  .A { color:var(--green); font-weight:800; background:rgba(63,185,80,.15); }
+  .LONG { color:var(--green); background:rgba(63,185,80,.12); font-weight:700; }
+  .SHORT { color:var(--red); background:rgba(248,81,73,.12); font-weight:700; }
+  .LIVE { color:var(--green); font-weight:700; }
+  .NEW { color:#f2cc60; font-weight:700; }
+  .pat { color:var(--blue); }
+  .oi-pos { color:var(--green); } .oi-neg { color:var(--red); }
+  .fr-warn { color:var(--yellow); }
+  .empty { text-align:center; padding:26px 12px; color:var(--muted); font-size:12px; line-height:1.5; }
+  textarea { width:100%; height:68px; background:#161b22; color:#c9d1d9; border:1px solid var(--border); border-radius:8px; padding:6px; font-size:10px; margin-top:6px; display:none; }
+  .toggle { background:#21262d; color:#c9d1d9; font-size:11px; padding:6px 10px; border-radius:8px; border:1px solid var(--border); }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div>
+    <h1>PRO Grade-A Scanner</h1>
+    <div class="meta" id="meta">Loading Binance Futures...</div>
+  </div>
+  <div style="display:flex; gap:6px;">
+    <button class="toggle" onclick="toggleSettings()">Pairs</button>
+    <button onclick="refresh()">Scan</button>
+  </div>
+</div>
+
+<div class="warn">
+  <b>Strict Mode:</b> Only Grade A + LIVE shown. Use <b>3–5x max leverage</b>, not 15–28x. Wait for clean setups; no signal = no trade.
+</div>
+
+<textarea id="symInput" onchange="saveSyms()"></textarea>
+
+<div class="wrap">
+<table>
+<thead>
+<tr>
+  <th>Pair</th><th>Grd</th><th>Signal</th><th>Status</th><th>Pat</th><th>Age</th>
+  <th>Entry</th><th>TP</th><th>SL</th><th>RR</th><th>Qty</th><th>OI%</th><th>FR%</th>
+</tr>
+</thead>
+<tbody id="rows">
+<tr><td colspan="13" class="empty">Loading...</td></tr>
+</tbody>
+</table>
+</div>
+
+<script>
+const BASE = "https://fapi.binance.com";
+const TF = "15m";
+const LIMIT = 120;
+const MAX_PAIRS = 35;
+const MIN_VOL_M = 20;
+const MIN_RR = 1.8;
+const MAX_AGE_MINS = 45; // 3 bars of 15m
+const MAX_CHASE_ATR = 0.70;
+const SL_ATR_MULT = 1.6;
+const ACCOUNT_SIZE = 10000;
+const RISK_PCT = 1.0;
+
+const DEFAULT_SYMS = [
+  "BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT","ADAUSDT","DOGEUSDT","AVAXUSDT",
+  "SUIUSDT","LINKUSDT","DOTUSDT","APTUSDT","ARBUSDT","OPUSDT","INJUSDT","TIAUSDT",
+  "RUNEUSDT","AAVEUSDT","NEARUSDT","ATOMUSDT","POLUSDT","LTCUSDT","UNIUSDT","XLMUSDT",
+  "FILUSDT","ETCUSDT","ALGOUSDT","GRTUSDT","IMXUSDT","SEIUSDT","STXUSDT","WIFUSDT",
+  "1000PEPEUSDT","ORDIUSDT","FETUSDT"
+];
+
+let syms = DEFAULT_SYMS.slice();
+try {
+  const saved = localStorage.getItem("pro_syms");
+  if (saved) syms = JSON.parse(saved);
+} catch(e) {}
+
+function toggleSettings() {
+  const el = document.getElementById("symInput");
+  if (el.style.display === "block") {
+    el.style.display = "none";
+  } else {
+    el.value = syms.join(",");
+    el.style.display = "block";
+  }
+}
+function saveSyms() {
+  const raw = document.getElementById("symInput").value;
+  syms = raw.split(",").map(s => s.trim().toUpperCase()).filter(Boolean).slice(0, MAX_PAIRS);
+  localStorage.setItem("pro_syms", JSON.stringify(syms));
+}
+
+async function jget(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+
+// --- Indicators ---
+function sma(a, p) {
+  const o = new Array(a.length).fill(null);
+  let sum = 0;
+  for (let i=0;i<a.length;i++){
+    sum += a[i];
+    if (i>=p) sum -= a[i-p];
+    if (i>=p-1) o[i] = sum/p;
+  }
+  return o;
+}
+function ema(a, p) {
+  const o = new Array(a.length).fill(null);
+  const k = 2/(p+1);
+  let prev = null;
+  for (let i=0;i<a.length;i++){
+    if (i===p-1){
+      let s=0; for(let j=0;j<p;j++) s+=a[j];
+      prev = s/p; o[i]=prev;
+    } else if (i>=p){
+      prev = a[i]*k + prev*(1-k); o[i]=prev;
+    }
+  }
+  return o;
+}
+function stdev(a, p) {
+  const o = new Array(a.length).fill(null);
+  for (let i=p-1;i<a.length;i++){
+    let s=0; for(let j=i-p+1;j<=i;j++) s+=a[j];
+    const m=s/p; let v=0; for(let j=i-p+1;j<=i;j++) v+=(a[j]-m)*(a[j]-m);
+    o[i]=Math.sqrt(v/p);
+  }
+  return o;
+}
+function rsiCalc(a, p=14) {
+  const o = new Array(a.length).fill(null);
+  if (a.length<=p) return o;
+  let ag=0, al=0;
+  for (let i=1;i<=p;i++){
+    const d=a[i]-a[i-1]; if(d>0) ag+=d; else al-=d;
+  }
+  ag/=p; al/=p;
+  o[p] = al===0?100:100-100/(1+ag/al);
+  for (let i=p+1;i<a.length;i++){
+    const d=a[i]-a[i-1];
+    ag=(ag*(p-1)+Math.max(d,0))/p;
+    al=(al*(p-1)+Math.max(-d,0))/p;
+    o[i]=al===0?100:100-100/(1+ag/al);
+  }
+  return o;
+}
+function atrCalc(h,l,c,p=14) {
+  const o = new Array(c.length).fill(null);
+  const trs=[0];
+  for (let i=1;i<c.length;i++){
+    trs.push(Math.max(h[i]-l[i], Math.abs(h[i]-c[i-1]), Math.abs(l[i]-c[i-1])));
+  }
+  if (c.length<=p) return o;
+  let s=0; for(let i=1;i<=p;i++) s+=trs[i];
+  let prev=s/p; o[p]=prev;
+  for (let i=p+1;i<c.length;i++){
+    prev=(prev*(p-1)+trs[i])/p; o[i]=prev;
+  }
+  return o;
+}
+function adxCalc(h,l,c,p=14) {
+  const n=c.length, o=new Array(n).fill(null);
+  if (n<=p*2) return o;
+  const trs=[0], pdms=[0], mdms=[0];
+  for (let i=1;i<n;i++){
+    const up=h[i]-h[i-1], dn=l[i-1]-l[i];
+    pdms.push(up>dn && up>0 ? up : 0);
+    mdms.push(dn>up && dn>0 ? dn : 0);
+    trs.push(Math.max(h[i]-l[i], Math.abs(h[i]-c[i-1]), Math.abs(l[i]-c[i-1])));
+  }
+  function wilder(arr){
+    const r=new Array(n).fill(null);
+    let s=0; for(let i=1;i<=p;i++) s+=arr[i];
+    r[p]=s/p;
+    for(let i=p+1;i<n;i++) r[i]=(r[i-1]*(p-1)+arr[i])/p;
+    return r;
+  }
+  const trsS=wilder(trs), pS=wilder(pdms), mS=wilder(mdms);
+  const dxs=new Array(n).fill(null);
+  for(let i=p;i<n;i++){
+    if(trsS[i]>0){
+      const pdi=100*pS[i]/trsS[i], mdi=100*mS[i]/trsS[i];
+      dxs[i]=(pdi+mdi)>0?100*Math.abs(pdi-mdi)/(pdi+mdi):0;
+    }
+  }
+  const start=p*2-1;
+  if(start<n){
+    let s=0; for(let i=p;i<=start;i++) s+=dxs[i];
+    o[start]=s/p;
+    for(let i=start+1;i<n;i++) o[i]=(o[i-1]*(p-1)+dxs[i])/p;
+  }
+  return o;
+}
+
+function calcSignal(sym, klines, curPrice, frPct, oiChg, btcBull, btcBear) {
+  if (!klines || klines.length < 80) return null;
+  const opens=[], highs=[], lows=[], closes=[], vols=[];
+  for (const k of klines) {
+    opens.push(+k[1]); highs.push(+k[2]); lows.push(+k[3]); closes.push(+k[4]); vols.push(+k[5]);
+  }
+  const idx = closes.length - 2; // last CLOSED bar
+  const c=closes[idx], o=opens[idx], h=highs[idx], l=lows[idx];
+  const c2=closes[idx-1], o2=opens[idx-1];
+
+  const e21 = ema(closes,21)[idx];
+  const e55 = ema(closes,55)[idx];
+  const r = rsiCalc(closes,14)[idx];
+  const a = atrCalc(highs,lows,closes,14)[idx];
+  const adxV = adxCalc(highs,lows,closes,14)[idx] || 0;
+  const volSma = sma(vols,20)[idx] || 1;
+  const rv = vols[idx]/Math.max(1e-9, volSma);
+  if (!e21 || !e55 || !r || !a) return null;
+
+  let pv=0, pvv=0;
+  for(let i=idx-19;i<=idx;i++){
+    const hlc3=(highs[i]+lows[i]+closes[i])/3;
+    pv += hlc3*vols[i]; pvv += vols[i];
+  }
+  const vwap20 = pv/Math.max(1e-9, pvv);
+
+  let dSum=0, vSum=0;
+  for(let i=idx-4;i<=idx;i++){
+    dSum += vols[i]*(closes[i]-opens[i])/Math.max(1e-9, highs[i]-lows[i]);
+    vSum += vols[i];
+  }
+  const deltaNorm = dSum/Math.max(1e-9, vSum);
+
+  const res20=Math.max(...highs.slice(idx-20, idx));
+  const sup20=Math.min(...lows.slice(idx-20, idx));
+  const hi15=Math.max(...highs.slice(idx-15, idx));
+  const lo15=Math.min(...lows.slice(idx-15, idx));
+  const hi10=Math.max(...highs.slice(idx-10, idx));
+  const lo10=Math.min(...lows.slice(idx-10, idx));
+  const extUp=Math.max(...highs.slice(idx-50, idx));
+  const extDn=Math.min(...lows.slice(idx-50, idx));
+  const rangeH = res20 - sup20;
+
+  const midLo = sup20 + rangeH*0.25;
+  const midHi = res20 - rangeH*0.25;
+  const inMidChop = c > midLo && c < midHi && adxV < 22;
+
+  const roomUp = a>0 ? (c>res20 ? Math.max(extUp-c, rangeH)/a : (res20-c)/a) : 0;
+  const roomDown = a>0 ? (c<sup20 ? Math.max(c-extDn, rangeH)/a : (c-sup20)/a) : 0;
+
+  const bbBasisArr = sma(closes,20);
+  const bbDevArr = stdev(closes,20);
+  const bbBasis = bbBasisArr[idx] || c;
+  const bbDev = 2*(bbDevArr[idx] || 0);
+  const bbUp = bbBasis + bbDev;
+  const bbLo = bbBasis - bbDev;
+  const bbW = bbBasis>0 ? (bbUp-bbLo)/bbBasis*100 : 0;
+  let bbWAvg=0, cnt=0;
+  for(let j=Math.max(19,idx-19); j<=idx; j++){
+    if(bbBasisArr[j]){
+      const u=bbBasisArr[j]+2*(bbDevArr[j]||0);
+      const lo=bbBasisArr[j]-2*(bbDevArr[j]||0);
+      bbWAvg += (u-lo)/bbBasisArr[j]*100; cnt++;
+    }
+  }
+  bbWAvg = cnt? bbWAvg/cnt : bbW;
+  const isSqueeze = bbW <= bbWAvg*0.85;
+  const isRange = adxV < 20 && bbW <= bbWAvg*1.15;
+
+  const rng=Math.max(h-l,1e-9);
+  const body=Math.abs(c-o);
+  const bodyRatio=body/rng;
+  const upWick=h-Math.max(c,o);
+  const loWick=Math.min(c,o)-l;
+
+  const bullRej = c>o && (c-l)/rng>=0.60;
+  const bearRej = c<o && (h-c)/rng>=0.60;
+  const bullPin = c>o && loWick>=body*1.8 && (c-l)/rng>=0.65;
+  const bearPin = c<o && upWick>=body*1.8 && (h-c)/rng>=0.65;
+  const bullEng = c>o && c2<o2 && c>=o2 && o<=c2 && body>Math.abs(c2-o2)*1.1;
+  const bearEng = c<o && c2>o2 && c<=o2 && o>=c2 && body>Math.abs(c2-o2)*1.1;
+  const strongBull = c>o && bodyRatio>=0.55 && (h-c)/rng<=0.25;
+  const strongBear = c<o && bodyRatio>=0.55 && (c-l)/rng<=0.25;
+
+  const hasCandle = bullEng||bearEng||bullPin||bearPin||strongBull||strongBear;
+  const pat = bullEng?"ENG+":bearEng?"ENG-":bullPin?"PIN+":bearPin?"PIN-":strongBull?"BODY+":strongBear?"BODY-":"NONE";
+
+  const sweepLow = l<lo15 && c>lo15 && (bullRej||bullPin);
+  const sweepHigh = h>hi15 && c<hi15 && (bearRej||bearPin);
+
+  const barChg = o>0 ? (c/o-1)*100 : 0;
+  const notCrash = barChg > -6;
+  const notPump = barChg < 6;
+  const notExtUp = a>0 ? (c-e21)/a <= 2.2 : true;
+  const notExtDn = a>0 ? (e21-c)/a <= 2.2 : true;
+  const baseBull = c>e55 && e21>=e55;
+  const baseBear = c<e55 && e21<=e55;
+
+  const brkL = !inMidChop && rv>=1.4 && adxV>=20 && r>=52 && r<=72 && c>res20 && deltaNorm>0.08 && notPump && notExtUp && baseBull && roomUp>=1.8;
+  const brkS = !inMidChop && rv>=1.4 && adxV>=20 && r<=48 && r>=28 && c<sup20 && deltaNorm<-0.08 && notCrash && notExtDn && baseBear && roomDown>=1.8;
+
+  const sqzL = !inMidChop && isSqueeze && c>hi10 && rv>=1.3 && deltaNorm>0.08 && c>e21 && notPump && roomUp>=1.6;
+  const sqzS = !inMidChop && isSqueeze && c<lo10 && rv>=1.3 && deltaNorm<-0.08 && c<e21 && notCrash && roomDown>=1.6;
+
+  const swpL = !inMidChop && sweepLow && c>vwap20 && r>=40 && adxV>=18 && notCrash && c>e21 && roomUp>=1.5;
+  const swpS = !inMidChop && sweepHigh && c<vwap20 && r<=60 && adxV>=18 && notPump && c<e21 && roomDown>=1.5;
+
+  const vwapL = !inMidChop && baseBull && l<=vwap20+a*0.25 && c>vwap20 && c>o && r>=45 && r<=65 && deltaNorm>0.05 && notCrash && roomUp>=1.5;
+  const vwapS = !inMidChop && baseBear && h>=vwap20-a*0.25 && c<vwap20 && c<o && r<=55 && r>=35 && deltaNorm<-0.05 && notPump && roomDown>=1.5;
+
+  const pullL = !inMidChop && baseBull && l<=e21+a*0.30 && c>e21 && (bullEng||strongBull) && r>=45 && r<=62 && deltaNorm>0.05 && notCrash && roomUp>=1.5;
+  const pullS = !inMidChop && baseBear && h>=e21-a*0.30 && c<e21 && (bearEng||strongBear) && r<=55 && r>=38 && deltaNorm<-0.05 && notPump && roomDown>=1.5;
+
+  const rngB = isRange && c<=bbLo+a*0.25 && r<=35 && (bullEng||bullPin) && c>o && notCrash;
+  const rngS = isRange && c>=bbUp-a*0.25 && r>=65 && (bearEng||bearPin) && c<o && notPump;
+
+  let code = 0;
+  if (brkL) code=1;
+  else if (brkS) code=5;
+  else if (sqzL) code=11;
+  else if (sqzS) code=12;
+  else if (swpL) code=3;
+  else if (swpS) code=7;
+  else if (vwapL) code=9;
+  else if (vwapS) code=10;
+  else if (pullL) code=2;
+  else if (pullS) code=6;
+  else if (rngB) code=4;
+  else if (rngS) code=8;
+
+  if (code === 0) return null;
+
+  const isLong = [1,2,3,4,9,11].includes(code);
+  const isRangeTrade = [4,8].includes(code);
+
+  // Strict macro alignment (range exempt)
+  const htfAl = isRangeTrade ? true : (isLong ? btcBull : btcBear);
+  if (!htfAl) return null;
+
+  const adxOk = adxV >= 22;
+  const volOk = rv >= 1.4;
+  const dltOk = isLong ? deltaNorm >= 0.10 : deltaNorm <= -0.10;
+  const roomOk = isLong ? roomUp >= 1.8 : roomDown >= 1.8;
+  const chopOk = !inMidChop;
+
+  let grade = "C";
+  if (isRangeTrade) {
+    if (isRange && hasCandle && volOk) grade = "A";
+  } else {
+    if (adxOk && volOk && dltOk && roomOk && hasCandle && chopOk) grade = "A";
+  }
+  if (grade !== "A") return null; // Grade A ONLY
+
+  const entry = c;
+  const slMult = isRangeTrade ? 1.2 : SL_ATR_MULT;
+  const sl = isLong ? entry - a*slMult : entry + a*slMult;
+  const stopDist = Math.abs(entry - sl);
+  const rrTarget = 2.0;
+  const tp = isLong ? entry + stopDist*rrTarget : entry - stopDist*rrTarget;
+  const rr = stopDist>0 ? Math.abs(tp-entry)/stopDist : 0;
+
+  if (rr < MIN_RR || stopDist > a*2.4) return null;
+
+  // Live check vs current price
+  const moveAtr = a>0 ? ((curPrice-entry)/a)*(isLong?1:-1) : 0;
+  if (moveAtr > MAX_CHASE_ATR) return null;
+  if (isLong && (curPrice<=sl || curPrice>=tp)) return null;
+  if (!isLong && (curPrice>=sl || curPrice<=tp)) return null;
+
+  // Age from last closed bar closeTime (ms)
+  const closeMs = +klines[idx][6];
+  const ageMins = Math.max(0, (Date.now() - closeMs)/60000);
+  if (ageMins > MAX_AGE_MINS) return null;
+
+  const sigName = {
+    1:"BRK-L",2:"PB-L",3:"SWP-L",4:"RNG-B",9:"VWAP-L",11:"SQZ-L",
+    5:"BRK-S",6:"PB-S",7:"SWP-S",8:"RNG-S",10:"VWAP-S",12:"SQZ-S"
+  }[code];
+
+  const qty = stopDist>0 ? (ACCOUNT_SIZE*RISK_PCT/100)/stopDist : 0;
+  const ageText = ageMins < 5 ? "NEW" : ageMins < 60 ? `${Math.round(ageMins)}m` : `${Math.floor(ageMins/60)}h${Math.round(ageMins%60)}m`;
+
+  return {
+    sym: sym.replace("USDT",""),
+    grade, signal:sigName, status:"LIVE", pat, age:ageText,
+    entry, tp, sl, rr, qty, oi:oiChg, fr:frPct, score:100
+  };
+}
+
+function fmt(p) {
+  if (p===null || p===undefined || isNaN(p)) return "N/A";
+  if (p>=1000) return p.toFixed(2);
+  if (p>=1) return p.toFixed(4);
+  if (p>=0.1) return p.toFixed(5);
+  return p.toFixed(6);
+}
+
+let busy = false;
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  document.getElementById("meta").innerText = "Scanning " + syms.length + " pairs...";
+
+  try {
+    const [tickers, prems] = await Promise.all([
+      jget(BASE + "/fapi/v1/ticker/24hr"),
+      jget(BASE + "/fapi/v1/premiumIndex")
+    ]);
+    const tMap = {}, pMap = {};
+    tickers.forEach(t => tMap[t.symbol]=t);
+    prems.forEach(p => pMap[p.symbol]=p);
+
+    // BTC macro
+    let btcBull=false, btcBear=false;
+    try {
+      const bk = await jget(`${BASE}/fapi/v1/klines?symbol=BTCUSDT&interval=${TF}&limit=220`);
+      const bc = bk.map(k=>+k[4]);
+      const idx = bc.length-2;
+      const e55 = ema(bc,55)[idx];
+      const e200 = ema(bc,200)[idx];
+      if (e55 && e200) {
+        btcBull = bc[idx]>e55 && e55>=e200;
+        btcBear = bc[idx]<e55 && e55<=e200;
+      }
+    } catch(e){}
+
+    const results = [];
+    const list = syms.slice(0, MAX_PAIRS);
+
+    await Promise.all(list.map(async (sym) => {
+      const t = tMap[sym];
+      if (!t) return;
+      const vol24M = (+t.quoteVolume)/1e6;
+      if (vol24M < MIN_VOL_M) return;
+      const curPrice = +t.lastPrice;
+
+      try {
+        const [kl, oiHist] = await Promise.all([
+          jget(`${BASE}/fapi/v1/klines?symbol=${sym}&interval=${TF}&limit=${LIMIT}`),
+          jget(`${BASE}/futures/data/openInterestHist?symbol=${sym}&period=${TF}&limit=5`).catch(()=>[])
+        ]);
+
+        const p = pMap[sym];
+        const frPct = p && p.lastFundingRate ? (+p.lastFundingRate)*100 : null;
+        let oiChg = null;
+        if (Array.isArray(oiHist) && oiHist.length>=2) {
+          const now = +oiHist[oiHist.length-1].sumOpenInterest;
+          const prev = +oiHist[0].sumOpenInterest;
+          if (prev>0) oiChg = (now-prev)/prev*100;
+        }
+
+        const row = calcSignal(sym, kl, curPrice, frPct, oiChg, btcBull, btcBear);
+        if (row) results.push(row);
+      } catch(e){}
+    }));
+
+    results.sort((a,b)=>b.score-a.score);
+    render(results, btcBull, btcBear);
+  } catch(e) {
+    document.getElementById("meta").innerText = "Error: " + e.message;
+  } finally {
+    busy = false;
+  }
+}
+
+function render(data, btcBull, btcBear) {
+  const tbody = document.getElementById("rows");
+  const macro = btcBull ? "BTC Bull" : btcBear ? "BTC Bear" : "BTC Chop";
+  document.getElementById("meta").innerText = `${new Date().toLocaleTimeString()} | ${macro} | Grade-A LIVE: ${data.length}`;
+
+  if (!data.length) {
+    tbody.innerHTML = `<tr><td colspan="13" class="empty">No Grade-A LIVE signals right now.<br>Waiting for clean setups (strict mode).</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = data.map(r => {
+    const isLong = r.signal.includes("-L") || r.signal==="RNG-B";
+    const dirCls = isLong ? "LONG" : "SHORT";
+    const oiTxt = r.oi===null ? "N/A" : r.oi.toFixed(1)+"%";
+    const oiCls = r.oi>0 ? "oi-pos" : r.oi<0 ? "oi-neg" : "";
+    const frTxt = r.fr===null ? "N/A" : r.fr.toFixed(3)+"%";
+    const frCls = r.fr!==null && Math.abs(r.fr)>=0.05 ? "fr-warn" : "";
+
+    return `<tr>
+      <td class="left">${r.sym}</td>
+      <td class="A">${r.grade}</td>
+      <td class="${dirCls}">${r.signal}</td>
+      <td class="LIVE">${r.status}</td>
+      <td class="pat">${r.pat}</td>
+      <td class="${r.age==="NEW"?"NEW":""}">${r.age}</td>
+      <td class="right">${fmt(r.entry)}</td>
+      <td class="right" style="color:#3fb950">${fmt(r.tp)}</td>
+      <td class="right" style="color:#f85149">${fmt(r.sl)}</td>
+      <td class="right">${r.rr.toFixed(1)}R</td>
+      <td class="right">${r.qty}</td>
+      <td class="right ${oiCls}">${oiTxt}</td>
+      <td class="right ${frCls}">${frTxt}</td>
+    </tr>`;
+  }).join("");
+}
+
+refresh();
+setInterval(refresh, 20000);
+</script>
+</body>
+</html>
